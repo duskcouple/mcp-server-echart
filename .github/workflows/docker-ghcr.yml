@@ -1,0 +1,54 @@
+name: 构建并发布到 GHCR
+
+on:
+  #push:
+    #branches: [ "main" ] # 当代码推送到 main 分支时触发
+  workflow_dispatch:     # 允许在 GitHub 网页上手动触发
+    inputs:
+      version:
+        description: '镜像版本号，例如 1.0.0'
+        required: true
+        default: '1.0.0'
+      type:
+        description: '镜像类别，例如 sse,mcp'
+        required: true
+        default: 'sse'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: "duskcouple/mcp-server-echart" # 格式为：你的GitHub用户名/仓库名
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # 赋予写入包的权限
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 登录到 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }} # 使用 GitHub 自动提供的 Token
+
+      - name: 提取 Docker 元数据 (标签等)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ github.event.inputs.type }}-${{ github.event.inputs.version }}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: 构建并推送 Docker 镜像
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
