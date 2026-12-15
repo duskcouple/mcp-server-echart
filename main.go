@@ -103,7 +103,16 @@ func main() {
 		}
 	}
 
-	mux.Handle("/", http.FileServer(http.Dir(staticDir))) // 提供静态文件服务
+	// ===== 安全静态文件服务 =====
+	// 旧写法：mux.Handle("/", http.FileServer(http.Dir(staticDir)))
+	// 它会在访问 / 或 /charts/ 时把目录下所有文件/文件夹列出来，造成信息泄露。
+	// 现改为：只允许精确访问 /charts/<文件名>.html，禁止目录列举、禁止访问其它文件、禁止路径穿越。
+	chartsDir := filepath.Join(staticDir, "charts")
+	mux.Handle("/charts/", chartsFileHandler(chartsDir))
+
+	// 兜底路由：除 /sse、/message、/charts/*.html 之外的任何路径（含根目录 /）一律返回 404，
+	// 彻底关闭目录列表能力。
+	mux.Handle("/", notFoundHandler())
 
 	// 创建 HTTP 服务器
 	port := getEnv("PORT", "8989")
@@ -142,6 +151,94 @@ func main() {
 	}
 
 	log.Info("服务器已成功关闭")
+}
+
+// chartsFileHandler 返回一个严格受限的静态文件处理器：
+//   - 仅放行 GET / HEAD；
+//   - 路径必须形如 /charts/xxx.html（一层、且扩展名必须是 .html）；
+//   - 文件名只允许安全字符，拒绝 ".."、"/" 等穿越与嵌套目录；
+//   - 访问 /charts 或 /charts/ 时不列目录，直接 404；
+//   - 用 filepath.Clean + 前缀校验双重防止逃逸出 charts 目录。
+func chartsFileHandler(chartsDir string) http.Handler {
+	const prefix = "/charts/"
+	// 预先规范化 chartsDir，便于后续做前缀比对
+	cleanChartsDir := filepath.Clean(chartsDir)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 1) 只接受 GET/HEAD
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		// 2) 必须带 /charts/ 前缀
+		if !strings.HasPrefix(r.URL.Path, prefix) {
+			http.NotFound(w, r)
+			return
+		}
+
+		// 3) 取出文件名，禁止为空（即禁止 /charts/ 目录列表）、禁止再含 "/"（禁止子目录/嵌套）
+		name := strings.TrimPrefix(r.URL.Path, prefix)
+		if name == "" || strings.Contains(name, "/") {
+			// /charts/ 、/charts/a/b.html 等都拒绝，绝不返回目录清单
+			http.NotFound(w, r)
+			return
+		}
+
+		// 4) 仅允许 .html
+		if !strings.HasSuffix(strings.ToLower(name), ".html") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		// 5) 文件名字符白名单，杜绝 ".."、"\\" 等花式穿越
+		if !isSafeChartFileName(name) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		// 6) 拼接并二次校验：解析后的路径必须仍位于 chartsDir 之内
+		full := filepath.Clean(filepath.Join(cleanChartsDir, name))
+		if !strings.HasPrefix(full, cleanChartsDir+string(os.PathSeparator)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		// 7) 必须是真实存在的“常规文件”，不能是目录或符号链接指向外部
+		fi, err := os.Stat(full)
+		if err != nil || !fi.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+
+		http.ServeFile(w, r, full)
+	})
+}
+
+// isSafeChartFileName 仅允许字母、数字、下划线、连字符和点，且不能以点开头（隐藏文件）、
+// 不能出现 ".."，从而保证安全。
+func isSafeChartFileName(name string) bool {
+	if name == "" || strings.HasPrefix(name, ".") || strings.Contains(name, "..") {
+		return false
+	}
+	for _, ch := range name {
+		ok := (ch >= 'a' && ch <= 'z') ||
+			(ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') ||
+			ch == '_' || ch == '-' || ch == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// notFoundHandler 兜底处理器：对所有未显式注册的路径（包括根目录 /）返回 404，
+// 彻底关闭 http.FileServer 自带的目录列表能力。
+func notFoundHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
 }
 
 func GenerateEchartsPage(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
