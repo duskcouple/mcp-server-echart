@@ -1,3 +1,4 @@
+
 package main
 
 import (
@@ -54,8 +55,8 @@ func init() {
 func main() {
 	// 创建 MCP Server
 	s := server.NewMCPServer(
-		"ECharts 可视化图表生成服务", // 专业航班查询MCP服务
-		"1.0.0",             // 版本号
+		"ECharts 可视化图表生成服务",
+		"1.0.0",
 	)
 
 	// 注册 generate_echarts_page 工具
@@ -86,25 +87,35 @@ func main() {
 		}
 	}
 
+	// charts 目录的真实绝对路径，用于后续路径穿越防护
+	chartsDir, err := filepath.Abs(filepath.Join(staticDir, "charts"))
+	if err != nil {
+		log.Fatalf("解析 charts 目录失败: %v", err)
+	}
+
 	// 获取端口配置
 	port := getEnv("PORT", "8989")
 
 	// 创建统一的 HTTP 路由器
 	mux := http.NewServeMux()
-	
-	// 添加静态文件服务器
-	mux.Handle("/", http.FileServer(http.Dir(staticDir)))
-	
-	// 创建 MCP HTTP 服务器
+
+	// 创建 MCP 流式 HTTP 服务器（Streamable HTTP）
 	mcpHandler := server.NewStreamableHTTPServer(s,
 		server.WithEndpointPath("/mcp"),
 		server.WithSessionIdManager(&server.InsecureStatefulSessionIdManager{}),
 		server.WithHeartbeatInterval(5*time.Second),
 		server.WithLogger(log.StandardLogger()),
 	)
-	
-	// 添加 MCP 处理器到路由器
+
+	// 注册 MCP 端点（精确匹配 /mcp）
 	mux.Handle("/mcp", mcpHandler)
+
+	// 【安全】只放行 /charts/*.html，禁止目录列举与越权访问
+	mux.Handle("/charts/", chartsFileHandler(chartsDir))
+
+	// 【安全】其余任何路径（包括根目录 /、/charts、/charts/）统一 404，
+	// 彻底关闭对外泄露目录结构的可能
+	mux.HandleFunc("/", notFoundHandler())
 
 	// 创建统一的 HTTP 服务器
 	httpServer := &http.Server{
@@ -114,7 +125,7 @@ func main() {
 
 	// 启动统一的 HTTP 服务器
 	go func() {
-		log.Infof("服务器正在启动，监听端口: %s (MCP协议: /mcp, 静态文件: /)", port)
+		log.Infof("服务器正在启动，监听端口: %s (MCP协议: /mcp, 图表页: /charts/*.html)", port)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("服务器启动失败: %v\n", err)
 		}
@@ -137,6 +148,82 @@ func main() {
 	}
 
 	log.Info("服务器已成功关闭")
+}
+
+// chartsFileHandler 返回一个严格受限的静态文件处理器。
+// 只允许以 GET/HEAD 方式访问形如 /charts/<name>.html 的单个图表文件，
+// 拒绝目录列举、子目录访问、路径穿越以及任何非 .html 文件。
+func chartsFileHandler(chartsDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// 只允许安全的方法，避免触发其它副作用
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		// 去掉 /charts/ 前缀，得到请求的文件名
+		name := strings.TrimPrefix(r.URL.Path, "/charts/")
+
+		// 1) 访问 /charts 或 /charts/ 时 name 为空，直接 404，绝不列目录
+		// 2) name 中不允许再出现 '/'，杜绝子目录与嵌套访问
+		if name == "" || strings.Contains(name, "/") {
+			http.NotFound(w, r)
+			return
+		}
+
+		// 3) 扩展名必须是 .html，其它类型（.env / 源码 / 脚本等）一律 403
+		if filepath.Ext(name) != ".html" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		// 4) 字符白名单：仅允许 字母/数字/下划线/连字符/点，
+		//    且禁止以点开头、禁止包含 ".."，进一步防穿越
+		if !isSafeFileName(name) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		// 5) filepath.Clean 后做前缀比对，双重防御路径穿越
+		full := filepath.Clean(filepath.Join(chartsDir, name))
+		if full != chartsDir && !strings.HasPrefix(full, chartsDir+string(os.PathSeparator)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		// 6) 必须是真实存在的常规文件才返回
+		info, err := os.Stat(full)
+		if err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+
+		http.ServeFile(w, r, full)
+	}
+}
+
+// isSafeFileName 校验文件名是否只包含安全字符，且不以点开头、不含 ".."
+func isSafeFileName(name string) bool {
+	if name == "" || name[0] == '.' || strings.Contains(name, "..") {
+		return false
+	}
+	for _, c := range name {
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// notFoundHandler 兜底处理器：除已显式注册的路由外，一律返回 404
+func notFoundHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}
 }
 
 func GenerateEchartsPage(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
