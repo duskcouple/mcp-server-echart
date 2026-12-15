@@ -1,8 +1,8 @@
 name: 构建并发布到 GHCR
 
 on:
-  push:
-    branches: [ "main" ] # 当代码推送到 main 分支时触发
+  #push:
+    #branches: [ "main" ] # 当代码推送到 main 分支时触发
   workflow_dispatch:     # 允许在 GitHub 网页上手动触发
     inputs:
       version:
