@@ -185,8 +185,11 @@ func chartsFileHandler(chartsDir string) http.Handler {
 			return
 		}
 
-		// 4) 仅允许 .html
-		if !strings.HasSuffix(strings.ToLower(name), ".html") {
+		// 4) 允许 .html .js  .css
+		lowerName := strings.ToLower(name)
+		if !strings.HasSuffix(lowerName, ".html") &&
+		   !strings.HasSuffix(lowerName, ".js") &&
+		   !strings.HasSuffix(lowerName, ".css") {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
