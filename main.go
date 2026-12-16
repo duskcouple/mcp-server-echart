@@ -171,8 +171,11 @@ func chartsFileHandler(chartsDir string) http.HandlerFunc {
 			return
 		}
 
-		// 3) 扩展名必须是 .html，其它类型（.env / 源码 / 脚本等）一律 403
-		if filepath.Ext(name) != ".html" {
+		// 3) 允许 .html .js  .css
+		lowerName := strings.ToLower(name)
+		if !strings.HasSuffix(lowerName, ".html") &&
+		   !strings.HasSuffix(lowerName, ".js") &&
+		   !strings.HasSuffix(lowerName, ".css") {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
